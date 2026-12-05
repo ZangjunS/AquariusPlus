@@ -222,6 +222,8 @@ fi
 echo "===================== 7. 清理上一版镜像（只留 ${TAG} 与 latest） ====================="
 # 放在验证之后：只要发布没成功就不动旧镜像，回滚还有得用。
 # 设 KEEP_PREV=true 可跳过本步（比如要留一版做对比）。
+# 清理是辅助动作，任何一步失败都不该把已成功的发布标成失败，所以这里关掉 errexit。
+set +e
 if [ "${KEEP_PREV:-false}" = "true" ]; then
   echo "KEEP_PREV=true，跳过清理"
 elif [ -z "${BUILD_MODULES:-}" ] && [ "$SKIP_BUILD" != "true" ]; then
@@ -240,13 +242,19 @@ else
   # (b) k3s 节点：containerd 里未被保留的 ds 镜像。按 image ID 删，但要先保护
   #     「本次 tag / latest」对应的 ID —— 同一 ID 可能被多个 tag 引用，直接按 ID 删会误伤当前版本。
   if docker ps --format '{{.Names}}' | grep -qx 'kiri-k8s'; then
-    prot=$(docker exec kiri-k8s crictl images 2>/dev/null \
+    prot=$( { docker exec kiri-k8s crictl images 2>/dev/null || true; } \
       | awk -v k="$TAG" '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ && ($2==k || $2=="latest") {print $3}' | sort -u)
-    victim=$(docker exec kiri-k8s crictl images 2>/dev/null \
+    victim=$( { docker exec kiri-k8s crictl images 2>/dev/null || true; } \
       | awk '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ {print $3}' | sort -u)
     for id in $victim; do
-      echo "$prot" | grep -qx "$id" && continue
-      docker exec kiri-k8s crictl rmi "$id" >/dev/null 2>&1 && echo "节点已删：$id"
+      # 注意：这里必须用 if，不能用 `grep && continue`——grep 不匹配时整条语句返回 1，
+      # 在 set -e 下会直接终止脚本（表现为清理步骤静默失败、构建标红）。
+      if echo "$prot" | grep -qx "$id"; then
+        continue
+      fi
+      if docker exec kiri-k8s crictl rmi "$id" >/dev/null 2>&1; then
+        echo "节点已删：$id"
+      fi
     done
   else
     echo "节点：kiri-k8s 容器不存在，跳过（k3s 未运行？）"
