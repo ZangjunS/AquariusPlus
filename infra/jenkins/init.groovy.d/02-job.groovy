@@ -30,7 +30,7 @@ for i in 1 2 3 4; do
   echo "clone 第 $i 次失败，5 秒后重试…"
   rm -rf "$BOOT"
   sleep 5
-  [ "$i" = "4" ] && exit 1
+  if [ "$i" = "4" ]; then exit 1; fi
 done
 export CI_SRC="$BOOT"
 exec bash "$BOOT/infra/jenkins/bootstrap.sh"
