@@ -23,7 +23,7 @@ public class ProductApplication {
     public static void main(String[] args) {
         ConfigurableApplicationContext context = SpringApplication.run(ProductApplication.class, args);
         Environment env = context.getEnvironment();
-        log.info("服务已启动 >>> {} | 端口: {} | 环境: {}",
+        log.info("服务已启动 >>> {} | 端口: {} | 环境: {}  ٩(๑•̀ω•́๑)۶",
                 env.getProperty("spring.application.name", "ds-product"),
                 env.getProperty("local.server.port", env.getProperty("server.port", "-")),
                 String.join(",", env.getActiveProfiles()));
