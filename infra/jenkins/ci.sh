@@ -218,5 +218,60 @@ TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' \
 if [ -n "${TOKEN:-}" ]; then
   echo "带 token/products: $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" http://${VERIFY_HOST}:30080/products)"
 fi
+
+echo "===================== 7. 清理上一版镜像（只留 ${TAG} 与 latest） ====================="
+# 放在验证之后：只要发布没成功就不动旧镜像，回滚还有得用。
+# 设 KEEP_PREV=true 可跳过本步（比如要留一版做对比）。
+if [ "${KEEP_PREV:-false}" = "true" ]; then
+  echo "KEEP_PREV=true，跳过清理"
+elif [ -z "${BUILD_MODULES:-}" ] && [ "$SKIP_BUILD" != "true" ]; then
+  echo "本次没有构建任何模块，跳过清理"
+else
+  # (a) 宿主：删掉除本次 tag 以外的 ds build-* 镜像
+  stale=$(docker images --format '{{.Repository}}:{{.Tag}}' \
+    | grep -E '/ds/ds-(auth|user|product|gateway|web):build-' | grep -v ":${TAG}$" || true)
+  if [ -n "$stale" ]; then
+    echo "$stale" | xargs -r docker rmi >/dev/null 2>&1 || true
+    echo "宿主已删：$(echo "$stale" | tr '\n' ' ')"
+  else
+    echo "宿主：没有更早的 build-* 镜像"
+  fi
+
+  # (b) k3s 节点：containerd 里未被保留的 ds 镜像。按 image ID 删，但要先保护
+  #     「本次 tag / latest」对应的 ID —— 同一 ID 可能被多个 tag 引用，直接按 ID 删会误伤当前版本。
+  if docker ps --format '{{.Names}}' | grep -qx 'kiri-k8s'; then
+    prot=$(docker exec kiri-k8s crictl images 2>/dev/null \
+      | awk -v k="$TAG" '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ && ($2==k || $2=="latest") {print $3}' | sort -u)
+    victim=$(docker exec kiri-k8s crictl images 2>/dev/null \
+      | awk '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ {print $3}' | sort -u)
+    for id in $victim; do
+      echo "$prot" | grep -qx "$id" && continue
+      docker exec kiri-k8s crictl rmi "$id" >/dev/null 2>&1 && echo "节点已删：$id"
+    done
+  else
+    echo "节点：kiri-k8s 容器不存在，跳过（k3s 未运行？）"
+  fi
+
+  # (c) 私库：删掉旧 build-* tag 的 manifest（blob 要等 registry GC 才真正回收）
+  for m in ${BUILD_MODULES:-}; do
+    tags=$(curl -s --max-time 5 "http://${REGISTRY_PUSH}/v2/ds/$m/tags/list" | tr -d ' ' \
+      | sed 's/.*"tags":\[//;s/\].*//' | tr ',' '\n' | tr -d '"')
+    for t in $tags; do
+      case "$t" in
+        ""|"${TAG}"|latest) continue ;;
+        build-*) ;;
+        *) continue ;;
+      esac
+      dg=$(curl -sI --max-time 5 -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+        "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$t" | tr -d '\r' \
+        | awk 'tolower($1)=="docker-content-digest:"{print $2}')
+      if [ -n "$dg" ]; then
+        curl -s -o /dev/null -X DELETE "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$dg" \
+          && echo "私库已删：ds/$m:$t"
+      fi
+    done
+  done
+fi
+
 echo "DONE tag=$TAG commit=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 # 说明：端口开放（expose.yaml / port-bridge.sh）属于「环境部署」步骤，不在本流水线内执行。
