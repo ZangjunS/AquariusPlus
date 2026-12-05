@@ -18,8 +18,15 @@ try {
 }
 
 def jobName = 'ds-cicd'
-// 入口用 bootstrap：先从 GitHub 拉代码，再执行仓库里的 ci.sh
-def shell = 'bash /src/infra/jenkins/bootstrap.sh'
+// 入口：每个构建都从 GitHub clone 一份代码到 /home/zs/ds-ci/boot，再执行仓库里的 bootstrap.sh
+// 容器里不挂载源码目录，构建用的代码只来自 GitHub（本地工作区改了没推 = 构建看不到）
+def shell = '''set -e
+BOOT=/home/zs/ds-ci/boot
+rm -rf "$BOOT"
+git clone --depth 1 --branch main "${REPO_URL:-https://github.com/ZangjunS/AquariusPlus.git}" "$BOOT"
+export CI_SRC="$BOOT"
+exec bash "$BOOT/infra/jenkins/bootstrap.sh"
+'''
 
 def configure = { FreeStyleProject job ->
     job.description = 'DS 微服务：GitHub 拉取 → Maven 构建 → 推送私有仓库 → K8s 滚动发布 → 访问验证'
