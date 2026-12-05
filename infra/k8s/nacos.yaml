@@ -43,12 +43,16 @@ spec:
             # dev 环境关掉鉴权，避免还要配 username/password/token
             - name: NACOS_AUTH_ENABLE
               value: "false"
+            # 堆别给太小：512m 跑 Spring 类加载会一路小 GC，实测启动 187s；768m 后明显快
             - name: JVM_XMS
-              value: "256m"
+              value: "768m"
             - name: JVM_XMX
-              value: "512m"
+              value: "768m"
             - name: JVM_XMN
-              value: "128m"
+              value: "384m"
+            # 单机 + 少核场景 SerialGC 比 G1 启动快；元空间给死避免动态扩展开销
+            - name: JAVA_OPT_EXT
+              value: "-XX:+UseSerialGC -XX:MetaspaceSize=128m -XX:MaxMetaspaceSize=256m -Xss512k"
             # 不指定 SPRING_DATASOURCE_PLATFORM，走内置 derby，省掉建库建表
           ports:
             - containerPort: 8848
@@ -57,11 +61,12 @@ spec:
               name: client-rpc
           resources:
             requests:
-              cpu: 200m
-              memory: 512Mi
+              cpu: 500m
+              memory: 768Mi
             limits:
-              cpu: "1"
-              memory: 1Gi
+              # 1 核会限死启动期的类加载；768m 堆 + 元空间也要留够，否则容易顶到 1Gi 边缘
+              cpu: "2"
+              memory: 1536Mi
           # 关键：命名空间/服务元数据存在内嵌 Derby（/home/nacos/data），
           # 不挂卷的话 Pod 一重启 dev 命名空间记录就丢，控制台下拉框看不到 dev。
           volumeMounts:
