@@ -34,15 +34,29 @@ fi
 
 git_run() { git "${GIT_ENV[@]}" "$@"; }
 
+# GitHub 直连偶发 `Recv failure: Connection reset by peer` / `GnuTLS recv error (-110)`，
+# 一次失败就把整次构建判死太脆，这里对网络操作做有限重试（4 次，间隔 5 秒）。
+retry() {
+  local n=$1 i=1
+  shift
+  while [ "$i" -le "$n" ]; do
+    if "$@"; then return 0; fi
+    echo "  git 网络操作第 ${i}/${n} 次失败，5 秒后重试…"
+    i=$((i + 1))
+    sleep 5
+  done
+  return 1
+}
+
 mkdir -p "$WORK"
 if [ -d "$SRC/.git" ]; then
   git_run -C "$SRC" remote set-url origin "$REPO_URL"
-  git_run -C "$SRC" fetch --depth 1 origin "$GIT_REF"
+  retry 4 git_run -C "$SRC" fetch --depth 1 origin "$GIT_REF"
   git_run -C "$SRC" reset --hard FETCH_HEAD >/dev/null
   git_run -C "$SRC" clean -fdx >/dev/null
 else
   rm -rf "$SRC"
-  git_run clone --depth 1 --branch "$GIT_REF" "$REPO_URL" "$SRC"
+  retry 4 git_run clone --depth 1 --branch "$GIT_REF" "$REPO_URL" "$SRC"
 fi
 echo "commit: $(git -C "$SRC" log -1 --oneline)"
 

@@ -22,8 +22,16 @@ def jobName = 'ds-cicd'
 // 容器里不挂载源码目录，构建用的代码只来自 GitHub（本地工作区改了没推 = 构建看不到）
 def shell = '''set -e
 BOOT=/home/zs/ds-ci/boot
+REPO="${REPO_URL:-https://github.com/ZangjunS/AquariusPlus.git}"
 rm -rf "$BOOT"
-git clone --depth 1 --branch main "${REPO_URL:-https://github.com/ZangjunS/AquariusPlus.git}" "$BOOT"
+# GitHub 直连偶发 TLS 中断，单次失败不该判死整次构建：4 次重试
+for i in 1 2 3 4; do
+  if git clone --depth 1 --branch main "$REPO" "$BOOT"; then break; fi
+  echo "clone 第 $i 次失败，5 秒后重试…"
+  rm -rf "$BOOT"
+  sleep 5
+  [ "$i" = "4" ] && exit 1
+done
 export CI_SRC="$BOOT"
 exec bash "$BOOT/infra/jenkins/bootstrap.sh"
 '''
