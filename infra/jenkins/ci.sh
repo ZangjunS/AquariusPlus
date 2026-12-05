@@ -4,7 +4,7 @@
 # 与旧版的区别：源码不再从磁盘挂载复制，而是**从 GitHub 拉取**（默认 ZangjunS/AquariusPlus:main）。
 #   1) clone/pull 到 WSL 原生盘 /home/zs/ds-ci/build/src（同时满足 docker daemon 能访问构建上下文）
 #   2) Maven 依赖自动落到 /root/.m2/repository（挂宿主 .m2，缺什么自动下载）
-#   3) 5 个镜像打唯一 tag → push 私有仓库 → set image → 并行 rollout → 访问验证
+#   3) 5 个镜像打唯一 tag → push 私有仓库 → 按需渲染清单并 apply（只换勾选服务的镜像）→ 并行 rollout → 访问验证
 #
 # 可用环境变量覆盖：REPO_URL / GIT_REF / TAG / SKIP_BUILD / VERIFY_HOST
 set -euo pipefail
