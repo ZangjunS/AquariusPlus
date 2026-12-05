@@ -269,7 +269,7 @@ else
   # 这里探一个真正能连上的地址。
   REGISTRY_API=${REGISTRY_API:-}
   if [ -z "$REGISTRY_API" ]; then
-    for u in host.docker.internal:5000 172.17.0.1:5000 127.0.0.1:5000; do
+    for u in 172.17.0.1:5000 host.docker.internal:5000 127.0.0.1:5000; do
       if curl -s -o /dev/null --max-time 3 "http://$u/v2/"; then REGISTRY_API=$u; break; fi
     done
   fi
@@ -297,8 +297,12 @@ else
         echo "跳过 ds/$m:$t（与本次 tag/latest 同一 digest，删了会误伤）"
         continue
       fi
-      code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$dg")
-      echo "私库删 ds/$m:$t -> HTTP $code"
+      code=$(curl -s -S -o /dev/null -w '%{http_code}' --retry 2 --retry-connrefused --max-time 10 \
+        -X DELETE "http://${REGISTRY_API}/v2/ds/$m/manifests/$dg" 2>/dev/null)
+      case "$code" in
+        2*) echo "私库删 ds/$m:$t -> HTTP $code" ;;
+        *)  echo "私库删 ds/$m:$t 失败（HTTP $code），tag 保留" ;;
+      esac
     done
   done
 fi
