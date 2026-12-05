@@ -22,6 +22,22 @@ NS=ds
 TAG="${TAG:-build-${BUILD_NUMBER:-manual}}"
 SKIP_BUILD="${SKIP_BUILD:-false}"
 
+# 容器内能连上的私库 API（REGISTRY_PUSH 是给宿主 docker daemon 用的，容器里打 127.0.0.1 是打自己）
+REGISTRY_API=${REGISTRY_API:-}
+detect_registry_api() {
+  [ -n "$REGISTRY_API" ] && return 0
+  for u in 172.17.0.1:5000 host.docker.internal:5000 127.0.0.1:5000; do
+    if curl -s -o /dev/null --max-time 3 "http://$u/v2/"; then REGISTRY_API=$u; return 0; fi
+  done
+  return 1
+}
+# 私库里是否存在 <repo>:<tag>
+reg_has_tag() {
+  detect_registry_api || return 1
+  curl -sf -o /dev/null --max-time 5 -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "http://${REGISTRY_API}/v2/ds/$1/manifests/$2"
+}
+
 # ========= 模块选择（Jenkins 勾选项 → 实际清单） =========
 # 构建哪些（默认全不选；BUILD_ALL=true 等于全选）
 if [ -n "${BUILD_ALL+x}${BUILD_AUTH+x}" ]; then
@@ -172,25 +188,59 @@ else
   echo "========== 构建阶段：没有勾选任何模块，跳过 Maven / 构建 / 推送 =========="
 fi
 
-echo "===================== 5. 发布到 K8s（只重启勾选的程序） ====================="
-# 顺序很重要：先 apply 清单（清单里写 :latest），再 set image 到本次唯一 tag。
-# 反过来会被清单覆盖回去，kubelet 还可能命中本地旧镜像。
+echo "===================== 5. 发布到 K8s（只动勾选的程序） ====================="
+# 清单里的 image 基线是 :latest。老做法「先 apply（镜像被拉回 latest）→ 再 set image 到 TAG」
+# 有个副作用：没勾选重启的服务也会因为 apply 改了镜像字段而白滚一轮（一次发布多起 3 个 Pod，
+# 实测每次发布 gateway/product/user 都会多滚一次）。现在改成：先算好每个服务该用的镜像、
+# 渲染成临时清单再 apply —— 镜像没变的服务 apply 后 spec 不变，k8s 不会给它起新 Pod。
+
+SERVICES="ds-auth ds-gateway ds-user ds-product ds-web"
+REND=/tmp/ds-render
+mkdir -p "$REND"
+
+service_image() {   # 该服务本次应使用的镜像；打印到 stdout
+  svc=$1
+  cur=$(kubectl -n "$NS" get deploy/"$svc" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  case " ${RS_MODULES:-} " in
+    *" $svc "*) ;;                                        # 勾了重启 → 允许换镜像
+    *) echo "$cur"; return 0 ;;                           # 没勾 → 保持现状，apply 不动它
+  esac
+  if reg_has_tag "$svc" "$TAG"; then
+    echo "${REGISTRY_PULL}/ds/${svc}:${TAG}"
+  else
+    # tag 不在私库（写错 TAG、或该模块本次没构建）→ 沿用线上，避免 ImagePullBackOff
+    echo "  ! 私库没有 ds/${svc}:${TAG}，沿用线上 ${cur}" >&2
+    echo "$cur"
+  fi
+}
+
+render() {   # render <src.yaml> <dst.yaml>：把 image 行换成算好的镜像
+  cp -f "$1" "$2"
+  for svc in $SERVICES; do
+    img=$(service_image "$svc")
+    [ -n "$img" ] || continue
+    sed -i -E "s|^([[:space:]]*)image:.*/ds/${svc}:.*|\1image: ${img}|" "$2"
+  done
+}
+
+render "$INFRA/services.yaml" "$REND/services.yaml"
+render "$INFRA/web.yaml" "$REND/web.yaml"
 kubectl apply -f "$INFRA/namespace.yaml" >/dev/null
-kubectl apply -f "$INFRA/services.yaml" >/dev/null
-kubectl apply -f "$INFRA/web.yaml" >/dev/null
-echo "清单已 apply（image 基线 :latest）"
+kubectl apply -f "$REND/services.yaml" >/dev/null
+kubectl apply -f "$REND/web.yaml" >/dev/null
+echo "清单已 apply（未勾选重启的服务保持原镜像，不会跟着滚一轮）"
 
 if [ -z "$RS_MODULES" ]; then
-  echo "本次未勾选任何重启程序：只保留清单，不 set image、不 rollout"
+  echo "本次未勾选任何重启程序：只 apply 清单结构，不换镜像、不 rollout"
   kubectl -n ${NS} get deploy
   echo "DONE tag=$TAG commit=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)（无重启）"
   exit 0
 fi
 
-for m in $RS_MODULES; do
-  kubectl -n ${NS} set image deploy/$m $m=${REGISTRY_PULL}/ds/$m:${TAG}
-done
 echo "本次重启：$RS_MODULES"
+for m in $RS_MODULES; do
+  echo "  $m -> $(kubectl -n ${NS} get deploy/"$m" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+done
 # 不要用 `kubectl wait --for=condition=Available`：旧 Pod 仍 Available，会立刻返回成功，
 # 新 Pod 可能还在启动 → 验证阶段打出假 502。rollout status 跟踪的才是本次更新。
 pids=""
