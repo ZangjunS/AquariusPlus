@@ -264,11 +264,22 @@ else
   #     registry 是按 digest 索引的：两个 tag 指向同一 digest 时删一个会把另一个也删掉。
   #     所以先把「本次 tag / latest」的 digest 记下来，命中就跳过。
   ACC='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json'
+  # REGISTRY_PUSH(127.0.0.1:5000) 只对宿主 daemon 的 docker push 有效；
+  # 容器内 curl 打 127.0.0.1:5000 是打自己，会静默拿到空响应（表现为清理毫无输出）。
+  # 这里探一个真正能连上的地址。
+  REGISTRY_API=${REGISTRY_API:-}
+  if [ -z "$REGISTRY_API" ]; then
+    for u in host.docker.internal:5000 172.17.0.1:5000 127.0.0.1:5000; do
+      if curl -s -o /dev/null --max-time 3 "http://$u/v2/"; then REGISTRY_API=$u; break; fi
+    done
+  fi
+  echo "私库 API: ${REGISTRY_API:-不可达（跳过私库清理）}"
   for m in ${BUILD_MODULES:-}; do
-    keep=$( { curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/${TAG}"
-               curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/latest"; } \
+    [ -n "$REGISTRY_API" ] || break
+    keep=$( { curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_API}/v2/ds/$m/manifests/${TAG}"
+               curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_API}/v2/ds/$m/manifests/latest"; } \
             | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}' | sort -u | tr '\n' ' ')
-    tags=$(curl -s --max-time 5 "http://${REGISTRY_PUSH}/v2/ds/$m/tags/list" | tr -d ' ' \
+    tags=$(curl -s --max-time 5 "http://${REGISTRY_API}/v2/ds/$m/tags/list" | tr -d ' ' \
       | sed 's/.*"tags":\[//;s/\].*//' | tr ',' '\n' | tr -d '"')
     for t in $tags; do
       case "$t" in
@@ -279,7 +290,7 @@ else
       # 新版 buildkit 推的是 OCI manifest，Accept 里必须带 OCI 类型，
       # 否则 HEAD 返回 404 MANIFEST_UNKNOWN（"accept header does not support OCI manifests"）。
       dg=$(curl -sI --max-time 5 -H "$ACC" \
-        "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$t" | tr -d '\r' \
+        "http://${REGISTRY_API}/v2/ds/$m/manifests/$t" | tr -d '\r' \
         | awk 'tolower($1)=="docker-content-digest:"{print $2}')
       [ -n "$dg" ] || continue
       if echo " $keep " | grep -q " $dg "; then
