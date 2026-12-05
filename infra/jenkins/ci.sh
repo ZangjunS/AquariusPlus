@@ -253,7 +253,13 @@ else
   fi
 
   # (c) 私库：删掉旧 build-* tag 的 manifest（blob 要等 registry GC 才真正回收）
+  #     registry 是按 digest 索引的：两个 tag 指向同一 digest 时删一个会把另一个也删掉。
+  #     所以先把「本次 tag / latest」的 digest 记下来，命中就跳过。
+  ACC='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json'
   for m in ${BUILD_MODULES:-}; do
+    keep=$( { curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/${TAG}"
+               curl -sI --max-time 5 -H "$ACC" "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/latest"; } \
+            | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}' | sort -u | tr '\n' ' ')
     tags=$(curl -s --max-time 5 "http://${REGISTRY_PUSH}/v2/ds/$m/tags/list" | tr -d ' ' \
       | sed 's/.*"tags":\[//;s/\].*//' | tr ',' '\n' | tr -d '"')
     for t in $tags; do
@@ -262,13 +268,18 @@ else
         build-*) ;;
         *) continue ;;
       esac
-      dg=$(curl -sI --max-time 5 -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+      # 新版 buildkit 推的是 OCI manifest，Accept 里必须带 OCI 类型，
+      # 否则 HEAD 返回 404 MANIFEST_UNKNOWN（"accept header does not support OCI manifests"）。
+      dg=$(curl -sI --max-time 5 -H "$ACC" \
         "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$t" | tr -d '\r' \
         | awk 'tolower($1)=="docker-content-digest:"{print $2}')
-      if [ -n "$dg" ]; then
-        curl -s -o /dev/null -X DELETE "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$dg" \
-          && echo "私库已删：ds/$m:$t"
+      [ -n "$dg" ] || continue
+      if echo " $keep " | grep -q " $dg "; then
+        echo "跳过 ds/$m:$t（与本次 tag/latest 同一 digest，删了会误伤）"
+        continue
       fi
+      code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://${REGISTRY_PUSH}/v2/ds/$m/manifests/$dg")
+      echo "私库删 ds/$m:$t -> HTTP $code"
     done
   done
 fi
