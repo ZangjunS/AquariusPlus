@@ -239,23 +239,32 @@ else
     echo "宿主：没有更早的 build-* 镜像"
   fi
 
-  # (b) k3s 节点：containerd 里未被保留的 ds 镜像。按 image ID 删，但要先保护
-  #     「本次 tag / latest」对应的 ID —— 同一 ID 可能被多个 tag 引用，直接按 ID 删会误伤当前版本。
+  # (b) k3s 节点：containerd 里未被保留的 ds 镜像。
+  #     保护名单取「当前所有运行中容器的 imageRef」，不能按标签名取！
+  #     节点本地的 tag 是镜像被 pull 那一刻的快照：旧镜像上可能还挂着 `latest`，
+  #     按 tag 名保护会一直把上一代当成"当前版本"放过（实测攒了 build-2 一整代 741MB）。
+  #     按 imageID 判定才准：Pod 在用就留，没在用就是可回收的。
   if docker ps --format '{{.Names}}' | grep -qx 'kiri-k8s'; then
-    prot=$( { docker exec kiri-k8s crictl images 2>/dev/null || true; } \
-      | awk -v k="$TAG" '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ && ($2==k || $2=="latest") {print $3}' | sort -u)
+    prot=$( { docker exec kiri-k8s crictl ps -o json 2>/dev/null || true; } \
+      | grep -o 'sha256:[a-f0-9]\{64\}' | sort -u)
     victim=$( { docker exec kiri-k8s crictl images 2>/dev/null || true; } \
       | awk '$1 ~ /ds\/ds-(auth|user|product|gateway|web)/ {print $3}' | sort -u)
-    for id in $victim; do
-      # 注意：这里必须用 if，不能用 `grep && continue`——grep 不匹配时整条语句返回 1，
-      # 在 set -e 下会直接终止脚本（表现为清理步骤静默失败、构建标红）。
-      if echo "$prot" | grep -qx "$id"; then
-        continue
-      fi
-      if docker exec kiri-k8s crictl rmi "$id" >/dev/null 2>&1; then
-        echo "节点已删：$id"
-      fi
-    done
+    if [ -z "$prot" ]; then
+      # 取不到运行中容器的 imageRef 就别删，宁可留着旧的也不能删在用的
+      echo "节点：取不到运行中容器的 imageRef，跳过节点清理"
+    else
+      for id in $victim; do
+        # 注意：这里必须用 if，不能用 `grep && continue`——grep 不匹配时整条语句返回 1，
+        # 在 set -e 下会直接终止脚本（表现为清理步骤静默失败、构建标红）。
+        # 另外 prot 是完整 sha256（64 位），$id 是 crictl images 截断后的短 ID，只能前缀匹配。
+        if echo "$prot" | grep -q "sha256:${id}"; then
+          continue
+        fi
+        if docker exec kiri-k8s crictl rmi "$id" >/dev/null 2>&1; then
+          echo "节点已删：$id"
+        fi
+      done
+    fi
   else
     echo "节点：kiri-k8s 容器不存在，跳过（k3s 未运行？）"
   fi
