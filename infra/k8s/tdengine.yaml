@@ -1,0 +1,131 @@
+# TDengine 3.2.3.0 Community（时序数据库）—— 独立清单，不改动 expose.yaml（R11）
+# 说明：
+#   1) 镜像经 docker.m.daocloud.io 拉到本机后推入私有仓库（docker.1ms.run 已失效）
+#   2) 选 3.2.x 而不是 3.3.x：3.3 的 taosExplorer(6060) 首次访问强制「绑定注册」，
+#      读 /etc/taos/explorer-register.cfg 并向 taosX(6050) 校验，社区单机没有 taosX，
+#      注册接口 /api/-/auth/register 返回 405，永远进不去。
+#      3.2.3 的 Web 端是 taosAdapter 内置 dashboard：http://localhost:30604/dashboard/ ，免注册。
+#   3) 镜像自带 entrypoint：自动拉起 taosd + taosadapter(6041) + taoskeeper(6043)，
+#      所以这里不覆盖 command，直接跑默认 CMD=taosd
+#   4) NodePort 30603/30604 不在建集群时的 extraPortMappings 里，宿主访问靠桥接容器（R12/R13）
+#   5) root 初始密码是 taosdata，部署后由 09-tdengine/apply-password.sh 改成 TDE_PASS（只生效一次）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tdengine-data
+  namespace: ds
+spec:
+  accessModes: [ "ReadWriteOnce" ]
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tdengine
+  namespace: ds
+  labels:
+    app: tdengine
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tdengine
+  template:
+    metadata:
+      labels:
+        app: tdengine
+    spec:
+      containers:
+        - name: tdengine
+          image: 172.17.1.1:5000/ds/tdengine:3.2.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: native
+              containerPort: 6030
+            - name: rest
+              containerPort: 6041
+            - name: keeper
+              containerPort: 6043
+            - name: explorer
+              containerPort: 6060
+          env:
+            - name: TZ
+              value: "Asia/Shanghai"
+            # taosExplorer 需要访问自身 adapter，单机同 Pod 内部访问即可
+            - name: TAOS_FIRST_EP
+              value: ""
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/taos
+          readinessProbe:
+            httpGet:
+              path: /-/ping
+              port: 6041
+            initialDelaySeconds: 25
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 6030
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits:   { cpu: "2",  memory: 2Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: tdengine-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tdengine
+  namespace: ds
+  labels:
+    app: tdengine
+spec:
+  selector:
+    app: tdengine
+  ports:
+    - name: native
+      port: 6030
+      targetPort: 6030
+    - name: rest
+      port: 6041
+      targetPort: 6041
+    - name: explorer
+      port: 6060
+      targetPort: 6060
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tdengine-ext
+  namespace: ds
+  labels:
+    app: tdengine
+    expose: nodeport
+spec:
+  type: NodePort
+  selector:
+    app: tdengine
+  ports:
+    - name: native
+      port: 6030
+      targetPort: 6030
+      nodePort: 30603
+    - name: rest
+      port: 6041
+      targetPort: 6041
+      nodePort: 30604
+    - name: explorer
+      port: 6060
+      targetPort: 6060
+      nodePort: 30606

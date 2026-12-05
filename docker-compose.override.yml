@@ -1,0 +1,40 @@
+# 本地快速启动：复用已构建好的镜像，跳过 maven 构建
+# 关键：restart: unless-stopped —— WSL/电脑重启后自动恢复
+version: "3.9"
+
+services:
+  nacos:
+    image: 172.17.1.1:5000/ds/nacos:v2.4.0
+    restart: unless-stopped
+  postgres:
+    image: 172.17.1.1:5000/ds/postgres:16
+    restart: unless-stopped
+  redis:
+    image: 172.17.1.1:5000/ds/redis:7
+    restart: unless-stopped
+  rabbitmq:
+    image: 172.17.1.1:5000/ds/rabbitmq:3.13-management
+    restart: unless-stopped
+  ds-gateway:
+    image: 172.17.1.1:5000/ds/ds-gateway:latest
+    command: []
+    restart: unless-stopped
+    networks:
+      default:
+        aliases:
+          - ds-gateway.ds.svc
+  ds-auth:
+    image: 172.17.1.1:5000/ds/ds-auth:latest
+    command: []
+    restart: unless-stopped
+  ds-user:
+    image: 172.17.1.1:5000/ds/ds-user:latest
+    command: []
+    restart: unless-stopped
+  ds-product:
+    image: 172.17.1.1:5000/ds/ds-product:latest
+    command: []
+    restart: unless-stopped
+  ds-web:
+    image: 172.17.1.1:5000/ds/ds-web:latest
+    restart: unless-stopped

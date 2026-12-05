@@ -1,0 +1,225 @@
+# TDengine Web 控制台（免注册）—— 走 taosAdapter REST，同源代理，无账号体系
+# 访问：http://localhost:30607/
+# 说明：3.3.x 的 taosExplorer 强依赖 taosX 绑定注册、3.2.x 镜像又没有 Web 端，
+#       所以这里用 nginx 提供单页 + /rest 反代 6041，页面里带 Basic 认证。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tdengine-web
+  namespace: ds
+data:
+  default.conf: |
+    server {
+      listen 80;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      location /rest/ {
+        proxy_pass http://tdengine.ds.svc:6041/rest/;
+        proxy_set_header Host $host;
+        proxy_read_timeout 60s;
+      }
+      location / {
+        try_files $uri /index.html;
+      }
+    }
+  index.html: |
+    <!DOCTYPE html>
+    <html lang="zh-CN">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>TDengine 控制台</title>
+    <style>
+      *{box-sizing:border-box}
+      body{margin:0;font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#222}
+      header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:#1f2937;color:#fff}
+      header b{font-size:15px}
+      header .sp{flex:1}
+      header input{width:110px;padding:4px 6px;border:1px solid #4b5563;border-radius:4px;background:#111827;color:#e5e7eb}
+      .layout{display:flex;height:calc(100vh - 48px)}
+      aside{width:220px;border-right:1px solid #e5e7eb;background:#fff;overflow:auto;padding:8px}
+      aside h4{margin:8px 4px 6px;font-size:12px;color:#6b7280;font-weight:600}
+      aside .db{padding:5px 8px;border-radius:4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      aside .db:hover{background:#eef2ff;color:#3730a3}
+      main{flex:1;display:flex;flex-direction:column;padding:12px;gap:10px;min-width:0}
+      textarea{height:110px;resize:vertical;padding:10px;border:1px solid #d1d5db;border-radius:6px;font:13px/1.5 Consolas,Menlo,monospace;background:#fff}
+      .bar{display:flex;align-items:center;gap:10px}
+      button{padding:6px 16px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+      button:hover{background:#1d4ed8}
+      #msg{font-size:13px;color:#6b7280}
+      #msg.err{color:#dc2626}
+      .res{flex:1;overflow:auto;background:#fff;border:1px solid #e5e7eb;border-radius:6px}
+      table{border-collapse:collapse;width:100%;font-size:13px}
+      th,td{border-bottom:1px solid #eef0f3;padding:6px 10px;text-align:left;white-space:nowrap}
+      th{position:sticky;top:0;background:#f9fafb;font-weight:600;color:#374151}
+      tr:hover td{background:#f8fafc}
+      .empty{padding:24px;color:#9ca3af;text-align:center}
+    </style>
+    </head>
+    <body>
+    <header>
+      <b>TDengine 控制台</b>
+      <span id="ver"></span>
+      <span class="sp"></span>
+      <span>用户</span><input id="user" value="root">
+      <span>密码</span><input id="pass" type="password" value="taosdata">
+    </header>
+    <div class="layout">
+      <aside>
+        <h4>数据库（点击列出表）</h4>
+        <div id="dbs"></div>
+      </aside>
+      <main>
+        <textarea id="sql" spellcheck="false">SHOW DATABASES;</textarea>
+        <div class="bar">
+          <button id="run">执行（Ctrl+Enter）</button>
+          <span id="msg"></span>
+        </div>
+        <div class="res" id="result"><div class="empty">执行 SQL 后在这里显示结果</div></div>
+      </main>
+    </div>
+    <script>
+    var $ = function (id) { return document.getElementById(id); };
+    var userEl = $('user'), passEl = $('pass'), sqlEl = $('sql'), resultEl = $('result'), msgEl = $('msg');
+
+    function authHeader() {
+      return 'Basic ' + btoa(userEl.value + ':' + passEl.value);
+    }
+
+    function setMsg(t, isErr) {
+      msgEl.textContent = t || '';
+      msgEl.className = isErr ? 'err' : '';
+    }
+
+    function render(j) {
+      var meta = j.column_meta || [], data = j.data || [];
+      if (!meta.length) {
+        resultEl.innerHTML = '<div class="empty">' + (j.affected_rows != null ? '影响行数：' + j.affected_rows : '无结果集') + '</div>';
+        return;
+      }
+      var cols = meta.map(function (m) { return Array.isArray(m) ? m[0] : m.name; });
+      var html = '<table><thead><tr>';
+      cols.forEach(function (c) { html += '<th>' + esc(c) + '</th>'; });
+      html += '</tr></thead><tbody>';
+      data.forEach(function (row) {
+        html += '<tr>';
+        row.forEach(function (v) { html += '<td>' + esc(v == null ? 'NULL' : v) + '</td>'; });
+        html += '</tr>';
+      });
+      html += '</tbody></table>';
+      resultEl.innerHTML = html;
+    }
+
+    function esc(s) {
+      return String(s).replace(/[&<>"]/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+      });
+    }
+
+    function run(sql) {
+      setMsg('执行中…', false);
+      var t0 = Date.now();
+      return fetch('/rest/sql', {
+        method: 'POST',
+        headers: { 'Authorization': authHeader() },
+        body: sql
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.code !== 0) throw new Error(j.desc || ('code ' + j.code));
+        render(j);
+        setMsg('成功，' + ((j.data || []).length) + ' 行，' + (Date.now() - t0) + ' ms', false);
+        return j;
+      }).catch(function (e) {
+        setMsg(e.message, true);
+      });
+    }
+
+    function listDbs() {
+      return run('SHOW DATABASES;').then(function (j) {
+        if (!j) return;
+        var box = $('dbs');
+        box.innerHTML = '';
+        (j.data || []).forEach(function (row) {
+          var d = document.createElement('div');
+          d.className = 'db';
+          d.textContent = row[0];
+          d.title = row[0];
+          d.onclick = function () {
+            sqlEl.value = 'SHOW `' + row[0] + '`.TABLES;';
+            run(sqlEl.value);
+          };
+          box.appendChild(d);
+        });
+      });
+    }
+
+    $('run').onclick = function () { run(sqlEl.value); };
+    sqlEl.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(sqlEl.value); }
+    });
+    listDbs();
+    </script>
+    </body>
+    </html>
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tdengine-web
+  namespace: ds
+  labels:
+    app: tdengine-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tdengine-web
+  template:
+    metadata:
+      labels:
+        app: tdengine-web
+    spec:
+      containers:
+        - name: web
+          image: 172.17.1.1:5000/ds/nginx:alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits:   { cpu: 200m, memory: 64Mi }
+          volumeMounts:
+            - name: web
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+            - name: web
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      volumes:
+        - name: web
+          configMap:
+            name: tdengine-web
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tdengine-web
+  namespace: ds
+  labels:
+    app: tdengine-web
+spec:
+  type: NodePort
+  selector:
+    app: tdengine-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      nodePort: 30607
